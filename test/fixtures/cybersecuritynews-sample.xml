@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"
+	xmlns:media="http://search.yahoo.com/mrss/"
+	xmlns:content="http://purl.org/rss/1.0/modules/content/"
+	xmlns:wfw="http://wellformedweb.org/CommentAPI/"
+	xmlns:dc="http://purl.org/dc/elements/1.1/"
+	xmlns:atom="http://www.w3.org/2005/Atom"
+	xmlns:sy="http://purl.org/rss/1.0/modules/syndication/"
+	xmlns:slash="http://purl.org/rss/1.0/modules/slash/"
+	>
+
+<channel>
+	<title>Cyber Security News</title>
+	<atom:link href="https://cybersecuritynews.com/feed/" rel="self" type="application/rss+xml" />
+	<link>https://cybersecuritynews.com/</link>
+	<description>World&#039;s #1 Premier Cybersecurity and Hacking News Portal</description>
+	<lastBuildDate>Thu, 10 Dec 2026 09:30:58 +0000</lastBuildDate>
+	<language>en-US</language>
+	<sy:updatePeriod>
+	hourly	</sy:updatePeriod>
+	<sy:updateFrequency>
+	1	</sy:updateFrequency>
+	
+
+<image>
+	<url>https://cybersecuritynews.com/wp-content/uploads/2025/12/cropped-CSN-Favico-32x32.webp</url>
+	<title>Cyber Security News</title>
+	<link>https://cybersecuritynews.com/</link>
+	<width>32</width>
+	<height>32</height>
+</image> 
+<site xmlns="com-wordpress:feed-additions:1">192061645</site>	<item>
+		<title>Hackers Breach Bunnings, Exposing Personal Data of 70,000 Customers and Suppliers</title>
+		<link>https://cybersecuritynews.com/bunnings-data-breach/</link>
+		
+		<dc:creator><![CDATA[Guru Baran]]></dc:creator>
+		<pubDate>Thu, 10 Dec 2026 09:30:56 +0000</pubDate>
+				<category><![CDATA[Cyber Security]]></category>
+		<category><![CDATA[Cyber Security News]]></category>
+		<category><![CDATA[Data Breach]]></category>
+		<guid isPermaLink="false">https://cybersecuritynews.com/?p=181457</guid>
+
+					<description><![CDATA[<p>Bunnings has disclosed a data breach after an unauthorized party accessed a database holding customer and supplier information. The figure refers [&#8230;]</p>
+<p>The post <a href="https://cybersecuritynews.com/bunnings-data-breach/">Hackers Breach Bunnings, Exposing Personal Data of 70,000 Customers and Suppliers</a> appeared first on <a href="https://cybersecuritynews.com">Cyber Security News</a>.</p>
+]]></description>
+										<content:encoded><![CDATA[
+<p class="wp-block-paragraph">Bunnings has disclosed a data breach.</p>
+
+
+
+<p class="wp-block-paragraph">Bunnings notified the Office of the Australian Information Commissioner, New Zealand’s Office of the Privacy Commissioner.</p>
+
+
+
+<p class="has-text-align-center has-background wp-block-paragraph" style="background:linear-gradient(180deg,rgb(238,238,238) 83%,rgb(169,184,195) 100%)"><strong><strong><a href="https://any.run/threat-intelligence-lookup/?utm_source=csn&amp;utm_medium=link+placement&amp;utm_campaign=week+26-31#contact-sales" target="_blank" rel="noreferrer noopener nofollow">Provide SOC With the Latest Threat Context&nbsp;Incidents</a></strong></strong></p>
+<p>The post <a href="https://cybersecuritynews.com/bunnings-data-breach/">Hackers Breach Bunnings</a> appeared first on <a href="https://cybersecuritynews.com">Cyber Security News</a>.</p>
+]]></content:encoded>
+					
+		
+		
+		<media:content url="https://cybersecuritynews.com/wp-content/uploads/2026/12/Bunnings-Data-Breach.webp" medium="image"></media:content>
+<post-id xmlns="com-wordpress:feed-additions:1">181457</post-id>	</item>
+		<item>
+		<title>35,000 Microsoft Exchange Email Servers Still Open to Zero-Day Attacks</title>
+		<link>https://cybersecuritynews.com/35000-exchange-email-servers-open-to-zero-day/</link>
+		
+		<dc:creator><![CDATA[Abinaya]]></dc:creator>
+		<pubDate>Thu, 10 Dec 2026 09:12:08 +0000</pubDate>
+				<category><![CDATA[Microsoft]]></category>
+		<guid isPermaLink="false">https://cybersecuritynews.com/?p=181335</guid>
+
+					<description><![CDATA[<p>The Shadowserver Foundation found 34,836 internet-facing Microsoft Exchange Server instances [&#8230;]</p>
+]]></description>
+										<content:encoded><![CDATA[
+<div class="wp-block-image">
+<figure class="aligncenter size-large"><img decoding="async" alt="" src="https://blogger.googleusercontent.com/img/b/x/s1600/Screenshot%202026-12-10%20123126%20%281%29.webp"></figure>
+</div>
+<p class="wp-block-paragraph">Microsoft’s Exchange Team guidance says the service can apply the protection automatically.</p>
+]]></content:encoded>
+					
+		
+		
+		<media:content url="https://cybersecuritynews.com/wp-content/uploads/2026/12/35000.webp" medium="image"></media:content>
+<post-id xmlns="com-wordpress:feed-additions:1">181335</post-id>	</item>
+		<item>
+		<title>10 Leading IBM QRadar Alternatives for 2027</title>
+		<link>https://cybersecuritynews.com/ibm-qradar-alternatives/</link>
+		<dc:creator><![CDATA[Swathi]]></dc:creator>
+		<pubDate>Thu, 10 Dec 2026 06:56:06 +0000</pubDate>
+		<guid isPermaLink="false">https://cybersecuritynews.com/?p=179934</guid>
+		<description><![CDATA[<p>IBM QRadar is a powerful, long-established SIEM [&#8230;]</p>]]></description>
+		<content:encoded><![CDATA[<table><tr><td><img src="https://s.w.org/images/core/emoji/17.0.2/72x72/2705.png" alt="✅" class="wp-smiley" style="height: 1em; max-height: 1em;" /></td><td><img src="https://s.w.org/images/core/emoji/17.0.2/72x72/26a0.png" alt="⚠" class="wp-smiley" style="height: 1em; max-height: 1em;" /></td></tr></table>]]></content:encoded>
+		<media:content url="https://cybersecuritynews.com/wp-content/uploads/2026/12/QRadar.webp" medium="image"></media:content>
+		<post-id xmlns="com-wordpress:feed-additions:1">179934</post-id>
+	</item>
+</channel>
+</rss>

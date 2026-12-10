@@ -1,0 +1,9 @@
+name = "rss-proxy"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+
+[observability]
+enabled = true
+
+# To serve from your own domain (e.g. rssproxy.dev), uncomment and edit:
+# routes = [{ pattern = "rssproxy.dev", custom_domain = true }]

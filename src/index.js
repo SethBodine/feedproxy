@@ -1,0 +1,215 @@
+// RSS cleaner proxy.
+//
+//   GET https://<your-worker>/p=https://example.com/feed.xml
+//
+// Fetches the feed, removes anything that is not valid RSS/Atom (see sanitise.js)
+// and returns it. Nothing else is changed.
+
+import { decodeBody } from './encoding.js';
+import { FeedError, sanitiseFeed } from './sanitise.js';
+
+const MAX_BYTES = 10 * 1024 * 1024; // refuse upstream bodies larger than this
+const TIMEOUT_MS = 15_000;
+const MAX_REDIRECTS = 5;
+const CACHE_SECONDS = 300;
+
+const CONTENT_TYPES = {
+  rss: 'application/rss+xml; charset=utf-8',
+  rdf: 'application/rss+xml; charset=utf-8',
+  atom: 'application/atom+xml; charset=utf-8',
+  other: 'application/xml; charset=utf-8',
+};
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    try {
+      return await handle(request, ctx);
+    } catch (err) {
+      if (err instanceof HttpError) return plain(err.status, err.message);
+      if (err instanceof FeedError) return plain(422, err.message);
+      console.error(err);
+      return plain(500, 'Internal error');
+    }
+  },
+};
+
+async function handle(request, ctx) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return plain(405, 'Method not allowed', { Allow: 'GET, HEAD' });
+  }
+
+  const self = new URL(request.url);
+  const rest = request.url.slice(self.origin.length); // keeps the target's own ?query intact
+  if (!rest.startsWith('/p=') || rest.length === 3) {
+    return plain(400, 'Usage: /p=<full feed URL>, e.g. /p=https://example.com/feed.xml');
+  }
+
+  const target = parseTarget(rest.slice(3), self.hostname);
+
+  const cache = globalThis.caches?.default;
+  if (cache && request.method === 'GET') {
+    const hit = await cache.match(request);
+    if (hit) return hit;
+  }
+
+  const upstream = await fetchUpstream(target, self.hostname);
+  if (!upstream.ok) throw new HttpError(502, `Upstream returned HTTP ${upstream.status}`);
+
+  const bytes = await readLimited(upstream, MAX_BYTES);
+  const text = decodeBody(bytes, upstream.headers.get('content-type') ?? '');
+  const result = sanitiseFeed(text);
+
+  if (result.removed.length || result.repaired.length || result.warnings.length) {
+    console.log(JSON.stringify({ feed: target.href, ...result, xml: undefined }));
+  }
+
+  const response = new Response(request.method === 'HEAD' ? null : result.xml, {
+    headers: {
+      'Content-Type': CONTENT_TYPES[result.kind],
+      'Cache-Control': `public, max-age=${CACHE_SECONDS}`,
+      'X-Content-Type-Options': 'nosniff',
+      'X-Feed-Removed': String(result.removed.length),
+      'X-Feed-Repaired': String(result.repaired.length),
+    },
+  });
+
+  if (cache && request.method === 'GET') ctx.waitUntil(cache.put(request, response.clone()));
+  return response;
+}
+
+// ---------------------------------------------------------------------------
+
+function plain(status, message, extra = {}) {
+  return new Response(message + '\n', {
+    status,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', ...extra },
+  });
+}
+
+function parseTarget(raw, selfHost) {
+  if (/^https?%3A/i.test(raw)) {
+    try {
+      raw = decodeURIComponent(raw); // the target may be passed percent-encoded
+    } catch {
+      throw new HttpError(400, 'Invalid percent-encoding in feed URL');
+    }
+  }
+  raw = raw.replace(/^(https?):\/(?!\/)/i, '$1://'); // some proxies collapse "//" to "/"
+
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new HttpError(400, 'The feed URL is not a valid absolute URL');
+  }
+  assertAllowed(url, selfHost);
+  return url;
+}
+
+function assertAllowed(url, selfHost) {
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new HttpError(400, 'Only http and https feed URLs are supported');
+  }
+  if (url.username || url.password) throw new HttpError(400, 'Credentials in the feed URL are not supported');
+  const host = url.hostname.toLowerCase();
+  if (host === selfHost.toLowerCase()) throw new HttpError(400, 'Refusing to proxy this proxy');
+  if (isPrivateHost(host)) throw new HttpError(403, 'That host is not allowed');
+}
+
+function isPrivateHost(h) {
+  if (h === 'localhost' || /\.(localhost|local|internal|localdomain)$/.test(h)) return true;
+
+  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return (
+      a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    );
+  }
+
+  if (h.startsWith('[')) {
+    const v6 = h.slice(1, -1);
+    return v6 === '::' || v6 === '::1' || /^f[cd]/.test(v6) || /^fe[89ab]/.test(v6) || v6.startsWith('::ffff:');
+  }
+  return false;
+}
+
+async function fetchUpstream(start, selfHost) {
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  let url = start;
+
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    let res;
+    try {
+      res = await fetch(url.href, {
+        redirect: 'manual', // every hop is re-validated
+        signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; RSSProxy/1.0)',
+          Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
+        },
+        cf: { cacheTtl: CACHE_SECONDS, cacheEverything: true },
+      });
+    } catch (err) {
+      throw new HttpError(502, err?.name === 'TimeoutError' ? 'Upstream timed out' : 'Could not reach the upstream feed');
+    }
+
+    const location = res.headers.get('location');
+    if (res.status >= 300 && res.status < 400 && location) {
+      res.body?.cancel();
+      try {
+        url = new URL(location, url);
+      } catch {
+        throw new HttpError(502, 'Upstream sent an invalid redirect');
+      }
+      assertAllowed(url, selfHost);
+      continue;
+    }
+    return res;
+  }
+  throw new HttpError(502, 'Too many redirects');
+}
+
+async function readLimited(res, max) {
+  const declared = Number(res.headers.get('content-length'));
+  if (declared > max) throw new HttpError(413, 'The upstream feed is too large');
+  if (!res.body) return new Uint8Array(0);
+
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > max) {
+        reader.cancel();
+        throw new HttpError(413, 'The upstream feed is too large');
+      }
+      chunks.push(value);
+    }
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw new HttpError(502, 'Failed while reading the upstream feed');
+  }
+
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
+}
