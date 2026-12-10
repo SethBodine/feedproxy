@@ -3,7 +3,7 @@
 A Cloudflare Worker that fetches an RSS/Atom feed, removes anything that is not valid, and serves the result. Nothing else is changed. No runtime dependencies.
 
 ```
-https://rssproxy.dev/p=https://example.com/feed.xml
+https://rssfeedproxy.pages.dev/p=https://example.com/feed.xml
 ```
 
 The target may also be percent-encoded, and may carry its own query string (`/p=https://example.com/feed?a=1&b=2`).
