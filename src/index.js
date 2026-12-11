@@ -12,7 +12,9 @@ const MAX_BYTES = 10 * 1024 * 1024; // refuse upstream bodies larger than this
 const TIMEOUT_MS = 25_000;
 const MAX_REDIRECTS = 5;
 const CACHE_SECONDS = 300;
-const BUILD = '2026-12-11-diag2'; // shown in upstream error messages so you can tell which version is deployed
+const BUILD = '2026-12-11-etag1';
+// Part of every ETag we hand out. Bump it whenever the sanitiser's output changes, so readers revalidate.
+const OUTPUT_VERSION = 'v1'; // shown in upstream error messages so you can tell which version is deployed
 
 // Sites with bot filters disagree about what they accept. cybersecuritynews.com, for example, answers
 // 520 to "Mozilla/5.0 (compatible; ...)" and Chrome-style User-Agents but serves plain ones such as
@@ -67,10 +69,29 @@ async function handle(request, env, ctx) {
   const cache = globalThis.caches?.default;
   if (cache && request.method === 'GET') {
     const hit = await cache.match(request);
-    if (hit) return hit;
+    if (hit) return conditional(request, hit);
   }
 
-  const { res: upstream, retried, trail } = await fetchUpstream(target, self.hostname, env);
+  const clientTags = reflectedTags(request.headers.get('If-None-Match'));
+  const { res: upstream, retried, trail } = await fetchUpstream(
+    target,
+    self.hostname,
+    env,
+    clientTags.map((t) => t.upstream),
+  );
+
+  // The origin confirmed the reader's copy is current: answer 304 without downloading or parsing anything.
+  if (upstream.status === 304 && clientTags.length) {
+    const originEtag = upstream.headers.get('etag');
+    const headers = {
+      ETag: originEtag ? reflectTag(originEtag) : clientTags[0].client,
+      'Cache-Control': `public, max-age=${CACHE_SECONDS}`,
+    };
+    const lm = pickLastModified(upstream.headers.get('last-modified'), null);
+    if (lm) headers['Last-Modified'] = lm;
+    return new Response(null, { status: 304, headers });
+  }
+
   if (!upstream.ok) {
     throw new HttpError(
       502,
@@ -88,18 +109,21 @@ async function handle(request, env, ctx) {
     console.log(JSON.stringify({ feed: target.href, ...result, xml: undefined }));
   }
 
-  const response = new Response(request.method === 'HEAD' ? null : result.xml, {
-    headers: {
-      'Content-Type': CONTENT_TYPES[result.kind],
-      'Cache-Control': `public, max-age=${CACHE_SECONDS}`,
-      'X-Content-Type-Options': 'nosniff',
-      'X-Feed-Removed': String(result.removed.length),
-      'X-Feed-Repaired': String(result.repaired.length),
-    },
-  });
+  const originEtag = upstream.headers.get('etag');
+  const headers = {
+    'Content-Type': CONTENT_TYPES[result.kind],
+    'Cache-Control': `public, max-age=${CACHE_SECONDS}`,
+    'X-Content-Type-Options': 'nosniff',
+    ETag: originEtag ? reflectTag(originEtag) : await hashTag(result.xml),
+    'X-Feed-Removed': String(result.removed.length),
+    'X-Feed-Repaired': String(result.repaired.length),
+  };
+  const lastModified = pickLastModified(upstream.headers.get('last-modified'), result.newestDate);
+  if (lastModified) headers['Last-Modified'] = lastModified;
 
+  const response = new Response(request.method === 'HEAD' ? null : result.xml, { headers });
   if (cache && request.method === 'GET') ctx.waitUntil(cache.put(request, response.clone()));
-  return response;
+  return conditional(request, response);
 }
 
 // ---------------------------------------------------------------------------
@@ -163,7 +187,7 @@ function isPrivateHost(h) {
   return false;
 }
 
-async function fetchUpstream(start, selfHost, env) {
+async function fetchUpstream(start, selfHost, env, validators = []) {
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   const feedAccept = 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8';
   // Cache successful responses only. A bare cacheTtl would also cache error pages.
@@ -194,6 +218,8 @@ async function fetchUpstream(start, selfHost, env) {
     },
     cf: {},
   });
+
+  if (validators.length) for (const p of profiles) p.headers['If-None-Match'] = validators.join(', ');
 
   const trail = [];
   let res;
@@ -274,4 +300,70 @@ async function readLimited(res, max) {
     offset += c.byteLength;
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// ETag / Last-Modified
+//
+// The origin's validators are reflected, so a reader's If-None-Match can be forwarded to the origin.
+// An origin ETag E becomes the weak tag W/"up-E-<OUTPUT_VERSION>" (weak: our bytes are the *cleaned*
+// feed, not the origin's). Without an origin ETag we hash the cleaned output instead.
+// ---------------------------------------------------------------------------
+
+const stripTag = (t) => t.trim().replace(/^W\//, '').replace(/^"|"$/g, '');
+const reflectTag = (originEtag) => `W/"up-${stripTag(originEtag)}-${OUTPUT_VERSION}"`;
+
+/** Tags in a reader's If-None-Match that we issued from an origin ETag (current version only). */
+function reflectedTags(header) {
+  if (!header) return [];
+  const suffix = `-${OUTPUT_VERSION}"`;
+  return header
+    .split(',')
+    .map((t) => t.trim())
+    .filter((t) => /^(?:W\/)?"up-/.test(t) && t.endsWith(suffix))
+    .map((client) => ({
+      client,
+      upstream: `"${client.replace(/^W\//, '').slice(4, -suffix.length)}"`,
+    }));
+}
+
+async function hashTag(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  const hex = [...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `"${hex}"`;
+}
+
+/** Origin's Last-Modified, else the newest date inside the feed. Dates in the future are ignored. */
+function pickLastModified(originHeader, newest) {
+  const now = Date.now();
+  for (const t of [originHeader ? Date.parse(originHeader) : NaN, newest ? newest.getTime() : NaN]) {
+    if (Number.isFinite(t) && t > 0 && t <= now) return new Date(t).toUTCString();
+  }
+  return null;
+}
+
+const sameTag = (a, b) => stripTag(a) === stripTag(b); // weak comparison, as GET requires
+
+/** Turns a 200 into a 304 when the reader's validators show it already has this version. */
+function conditional(request, response) {
+  if (response.status !== 200) return response;
+  const etag = response.headers.get('ETag');
+  const lastModified = response.headers.get('Last-Modified');
+  const inm = request.headers.get('If-None-Match');
+
+  let fresh = false;
+  if (inm !== null) {
+    // If-None-Match takes precedence over If-Modified-Since (RFC 9110 section 13.1.3)
+    fresh = etag !== null && (inm.trim() === '*' || inm.split(',').some((t) => sameTag(t, etag)));
+  } else {
+    const since = Date.parse(request.headers.get('If-Modified-Since') ?? '');
+    const modified = lastModified ? Date.parse(lastModified) : NaN;
+    fresh = Number.isFinite(since) && Number.isFinite(modified) && modified <= since;
+  }
+  if (!fresh) return response;
+
+  const headers = { 'Cache-Control': response.headers.get('Cache-Control') ?? '' };
+  if (etag) headers.ETag = etag;
+  if (lastModified) headers['Last-Modified'] = lastModified;
+  return new Response(null, { status: 304, headers });
 }

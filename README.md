@@ -117,6 +117,21 @@ Some sites sit behind a bot filter that rejects requests from cloud servers even
 
 ---
 
+## Conditional requests (ETag / Last-Modified)
+
+Every successful response carries `ETag` and (when known) `Last-Modified`, and the proxy answers `If-None-Match` / `If-Modified-Since` with `304 Not Modified` and no body, so feed readers only download a feed when it changed.
+
+| Header | Value |
+|---|---|
+| `Last-Modified` | The origin's own `Last-Modified`. If it sends none, the newest valid date inside the feed (`lastBuildDate`/`pubDate`, or Atom `updated`). Dates in the future are ignored. If there is no usable date the header is omitted rather than invented. |
+| `ETag` | The origin's ETag, reflected as a **weak** tag with a version: `W/"up-<origin etag>-v1"`. It is weak because the proxy's bytes are the *cleaned* feed, not the origin's. If the origin sends no ETag, a hash of the cleaned output is used instead (`"<32 hex>"`). |
+
+Because the origin's ETag is reflected, a reader's `If-None-Match` is **forwarded to the origin**. If the origin answers `304`, the proxy answers `304` immediately, without downloading, parsing or re-serialising the feed. `If-Modified-Since` and hash-based ETags are answered by the proxy itself (including from its own cache, without contacting the origin).
+
+The `-v1` in the tag is `OUTPUT_VERSION` in `src/index.js`. **Bump it whenever you change what the sanitiser outputs**, so readers that hold an old tag fetch the feed again instead of getting a `304` for stale content.
+
+---
+
 ## See what the sanitiser finds in a feed
 
 The Worker logs and headers tell you *how many* things were fixed. To see *what*, run the same code locally on a saved copy of the feed:

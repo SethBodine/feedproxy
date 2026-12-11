@@ -241,3 +241,122 @@ test('worker: a bad UPSTREAM_USER_AGENT falls back to the built-in default and t
   assert.match(body, /attempt 3 \(browser-style headers\)/);
   assert.match(body, /proxy build /);
 });
+
+// --- ETag / Last-Modified / conditional requests ----------------------------
+
+const DATED = rss('<item><title>A</title><pubDate>Tue, 10 Nov 2026 09:00:00 GMT</pubDate></item>');
+const ask = (headers = {}, env = {}, ctx = { waitUntil() {} }) =>
+  worker.fetch(new Request('https://rssproxy.dev/p=https://e.com/feed', { headers }), env, ctx);
+
+test('etag: origin ETag and Last-Modified are reflected (ETag is weak and versioned)', async () => {
+  globalThis.fetch = async () =>
+    new Response(FEED, { headers: { etag: '"abc123"', 'last-modified': 'Mon, 09 Nov 2026 08:00:00 GMT' } });
+  const res = await ask();
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('etag'), 'W/"up-abc123-v1"');
+  assert.equal(res.headers.get('last-modified'), 'Mon, 09 Nov 2026 08:00:00 GMT');
+});
+
+test('etag: without origin validators, ETag is a hash of the output and Last-Modified is the newest feed date', async () => {
+  globalThis.fetch = async () => new Response(DATED);
+  const a = await ask();
+  assert.match(a.headers.get('etag'), /^"[0-9a-f]{32}"$/);
+  assert.equal(a.headers.get('last-modified'), 'Tue, 10 Nov 2026 09:00:00 GMT');
+  const b = await ask();
+  assert.equal(a.headers.get('etag'), b.headers.get('etag')); // stable
+
+  globalThis.fetch = async () => new Response(rss('<item><title>Changed</title></item>'));
+  const c = await ask();
+  assert.notEqual(a.headers.get('etag'), c.headers.get('etag'));
+  assert.equal(c.headers.get('last-modified'), null); // no dates anywhere: header omitted, not invented
+});
+
+test('etag: a Last-Modified in the future is ignored', async () => {
+  globalThis.fetch = async () => new Response(FEED, { headers: { 'last-modified': 'Fri, 01 Jan 2100 00:00:00 GMT' } });
+  assert.equal((await ask()).headers.get('last-modified'), null);
+});
+
+test('304: reader ETag is forwarded to the origin and an origin 304 becomes a 304 with no parsing', async () => {
+  let sent;
+  globalThis.fetch = async (url, init) => {
+    sent = init.headers['If-None-Match'];
+    return new Response(null, { status: 304, headers: { etag: '"abc123"' } });
+  };
+  const res = await ask({ 'If-None-Match': 'W/"up-abc123-v1"' });
+  assert.equal(sent, '"abc123"');
+  assert.equal(res.status, 304);
+  assert.equal(res.headers.get('etag'), 'W/"up-abc123-v1"');
+  assert.equal(await res.text(), '');
+});
+
+test('304: origin changed -> full 200 with the new ETag', async () => {
+  globalThis.fetch = async () => new Response(FEED, { headers: { etag: '"def456"' } });
+  const res = await ask({ 'If-None-Match': 'W/"up-abc123-v1"' });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('etag'), 'W/"up-def456-v1"');
+  assert.match(await res.text(), /<item>/);
+});
+
+test('304: a tag from an older OUTPUT_VERSION is not forwarded and always refetches', async () => {
+  let sent = 'unset';
+  globalThis.fetch = async (url, init) => { sent = init.headers['If-None-Match']; return new Response(FEED, { headers: { etag: '"abc123"' } }); };
+  const res = await ask({ 'If-None-Match': 'W/"up-abc123-v0"' });
+  assert.equal(sent, undefined);
+  assert.equal(res.status, 200);
+});
+
+test('304: hash ETags are compared locally (weak/strong, lists and *)', async () => {
+  globalThis.fetch = async () => new Response(DATED);
+  const tag = (await ask()).headers.get('etag');
+  for (const inm of [tag, `W/${tag}`, `"nope", ${tag}`, '*']) {
+    const res = await ask({ 'If-None-Match': inm });
+    assert.equal(res.status, 304, inm);
+    assert.equal(res.headers.get('etag'), tag);
+  }
+  assert.equal((await ask({ 'If-None-Match': '"nope"' })).status, 200);
+});
+
+test('304: If-Modified-Since, and If-None-Match takes precedence over it', async () => {
+  globalThis.fetch = async () => new Response(DATED);
+  const lm = 'Tue, 10 Nov 2026 09:00:00 GMT';
+  assert.equal((await ask({ 'If-Modified-Since': lm })).status, 304);
+  assert.equal((await ask({ 'If-Modified-Since': 'Wed, 11 Nov 2026 09:00:00 GMT' })).status, 304);
+  assert.equal((await ask({ 'If-Modified-Since': 'Mon, 09 Nov 2026 09:00:00 GMT' })).status, 200);
+  assert.equal((await ask({ 'If-None-Match': '"nope"', 'If-Modified-Since': lm })).status, 200);
+});
+
+test('304: HEAD returns the validators and no body', async () => {
+  globalThis.fetch = async () => new Response(DATED);
+  const res = await worker.fetch(new Request('https://rssproxy.dev/p=https://e.com/feed', { method: 'HEAD' }), {}, { waitUntil() {} });
+  assert.equal(res.status, 200);
+  assert.ok(res.headers.get('etag'));
+  assert.equal(await res.text(), '');
+});
+
+test('304: served from the proxy cache without contacting the origin', async () => {
+  const store = new Map();
+  const pending = [];
+  globalThis.caches = {
+    default: {
+      match: async (req) => { const e = store.get(req.url); return e && new Response(e.body, { headers: e.headers }); },
+      put: async (req, res) => { store.set(req.url, { body: await res.text(), headers: [...res.headers] }); },
+    },
+  };
+  try {
+    let calls = 0;
+    globalThis.fetch = async () => { calls++; return new Response(DATED); };
+    const ctx = { waitUntil: (p) => pending.push(p) };
+    const first = await ask({}, {}, ctx);
+    await Promise.all(pending);
+    const tag = first.headers.get('etag');
+
+    const second = await ask({ 'If-None-Match': tag }, {}, ctx);
+    assert.equal(second.status, 304);
+    assert.equal(calls, 1); // cache hit: origin untouched
+    const third = await ask({}, {}, ctx);
+    assert.equal(third.status, 200);
+    assert.match(await third.text(), /<item>/);
+  } finally {
+    delete globalThis.caches;
+  }
+});

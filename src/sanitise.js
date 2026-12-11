@@ -404,6 +404,30 @@ function detectKind(root) {
   return null;
 }
 
+/** Newest valid date inside the feed (used for Last-Modified when the origin sends none). */
+function newestDate(root, kind) {
+  let max = 0;
+  const scan = (el, names) => {
+    for (const c of el.children) {
+      if (c.t === 'el' && names.includes(c.name)) {
+        const ms = Date.parse(textOf(c).trim());
+        if (ms > max) max = ms;
+      }
+    }
+  };
+  if (kind === 'rss') {
+    const ch = kid(root, 'channel');
+    if (ch) {
+      scan(ch, ['lastBuildDate', 'pubDate']);
+      for (const item of kids(ch, 'item')) scan(item, ['pubDate']);
+    }
+  } else if (kind === 'atom') {
+    scan(root, ['updated']);
+    for (const entry of kids(root, 'entry')) scan(entry, ['updated', 'published']);
+  }
+  return max > 0 ? new Date(max) : null;
+}
+
 /**
  * @param {string} text  the upstream response, already decoded to a string
  * @returns {{ xml: string, kind: string, removed: string[], repaired: string[], warnings: string[] }}
@@ -424,5 +448,5 @@ export function sanitiseFeed(text) {
   if (kind === 'rss') sanitiseRss(root, ctx);
   else if (kind === 'atom') sanitiseAtom(root, ctx);
 
-  return { xml: serialize(root, prolog), kind, ...ctx };
+  return { xml: serialize(root, prolog), kind, newestDate: newestDate(root, kind), ...ctx };
 }
