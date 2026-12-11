@@ -13,9 +13,12 @@ const TIMEOUT_MS = 25_000;
 const MAX_REDIRECTS = 5;
 const CACHE_SECONDS = 300;
 
-// Some sites (typically behind a bot filter) reject the first request. If so we retry once
-// with browser-style headers. Override the first User-Agent with the UPSTREAM_USER_AGENT variable.
-const DEFAULT_UA = 'Mozilla/5.0 (compatible; RSSProxy/1.0)';
+// Sites with bot filters disagree about what they accept. cybersecuritynews.com, for example, answers
+// 520 to "Mozilla/5.0 (compatible; ...)" and Chrome-style User-Agents but serves plain ones such as
+// "RSSProxy/1.0" or "curl/x" (tested), while other sites block non-browser clients. So the first attempt
+// identifies itself plainly, and if the site answers 403/406/520-530 we retry once looking like a
+// browser. Override the first User-Agent with the UPSTREAM_USER_AGENT variable.
+const DEFAULT_UA = 'RSSProxy/1.0';
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const shouldRetry = (status) => status === 403 || status === 406 || (status >= 520 && status <= 530);
@@ -173,6 +176,11 @@ async function fetchUpstream(start, selfHost, env) {
         'User-Agent': BROWSER_UA,
         Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'en-US,en;q=0.9',
+        'Upgrade-Insecure-Requests': '1',
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Site': 'none',
+        'Sec-Fetch-User': '?1',
       },
       cf: {},
     },

@@ -97,8 +97,8 @@ Docs: Pages advanced mode <https://developers.cloudflare.com/pages/functions/adv
 
 Some sites sit behind a bot filter that rejects requests from cloud servers even though the same URL works in your browser. A `520`–`530` status is Cloudflare's way of saying the *site's* origin or filter reacted badly to the request.
 
-- The proxy first sends `Mozilla/5.0 (compatible; RSSProxy/1.0)`. On `403`, `406` or `520`–`530` it retries once with a Chrome-style User-Agent and headers.
-- To change the first User-Agent, add an environment variable `UPSTREAM_USER_AGENT` (Pages: **Settings → Variables and Secrets**; Workers: same place) and redeploy.
+- The proxy first sends the plain User-Agent `RSSProxy/1.0`. Some sites reject browser-style User-Agents from non-browser clients: cybersecuritynews.com answers `520` to Chrome-style and `Mozilla/5.0 (compatible; …)` strings, but serves `RSSProxy/1.0`, `curl/x` and most other plain ones (tested). Other sites block the opposite way, so on `403`, `406` or `520`–`530` the proxy retries once with a Chrome-style User-Agent and full browser headers.
+- To change the first User-Agent, add an environment variable `UPSTREAM_USER_AGENT` (use a **non-browser** value such as `RSSProxy/1.0` or `curl/8.0` unless you know the site wants a browser one) (Pages: **Settings → Variables and Secrets**; Workers: same place) and redeploy.
 - Errors are never cached. If you changed something and still see an old error for a few minutes, test with a throwaway query string on the *target* URL, e.g. `/p=https://example.com/feed?x=1`.
 - Subrequests from a Worker to another Cloudflare-hosted site carry a `CF-Worker` header that some sites' rules block. That header can't be removed from a Worker, so if the retry still fails, the site owner would have to allow it. Nothing in this code can work around that.
 
