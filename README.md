@@ -86,10 +86,21 @@ Commit and push to `main`; Cloudflare rebuilds and deploys. Build logs are under
 | `400 Usage: /p=...` | URL must look like `/p=https://…` |
 | `403 That host is not allowed` | Private/loopback hosts are blocked on purpose. |
 | `422 … not an RSS or Atom feed` | The upstream returned HTML or other non-feed content. |
-| `502 Upstream returned HTTP 403/…` | The feed's server is blocking the request (some sites block cloud IPs or unknown clients). |
+| `502 Upstream returned HTTP 403/520/…` | The feed's server is rejecting the request. The proxy already retries once with browser-style headers; the message says `(also after retrying…)` if that failed too. See *Sites that block the proxy* below. |
 | Edge caching not happening | The Cache API only works on a custom domain, not `*.pages.dev` / `*.workers.dev`. |
 
 Docs: Pages advanced mode <https://developers.cloudflare.com/pages/functions/advanced-mode/> · Workers Builds <https://developers.cloudflare.com/workers/ci-cd/builds/>. Dashboard labels move around occasionally.
+
+---
+
+### Sites that block the proxy
+
+Some sites sit behind a bot filter that rejects requests from cloud servers even though the same URL works in your browser. A `520`–`530` status is Cloudflare's way of saying the *site's* origin or filter reacted badly to the request.
+
+- The proxy first sends `Mozilla/5.0 (compatible; RSSProxy/1.0)`. On `403`, `406` or `520`–`530` it retries once with a Chrome-style User-Agent and headers.
+- To change the first User-Agent, add an environment variable `UPSTREAM_USER_AGENT` (Pages: **Settings → Variables and Secrets**; Workers: same place) and redeploy.
+- Errors are never cached. If you changed something and still see an old error for a few minutes, test with a throwaway query string on the *target* URL, e.g. `/p=https://example.com/feed?x=1`.
+- Subrequests from a Worker to another Cloudflare-hosted site carry a `CF-Worker` header that some sites' rules block. That header can't be removed from a Worker, so if the retry still fails, the site owner would have to allow it. Nothing in this code can work around that.
 
 ---
 

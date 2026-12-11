@@ -9,9 +9,16 @@ import { decodeBody } from './encoding.js';
 import { FeedError, sanitiseFeed } from './sanitise.js';
 
 const MAX_BYTES = 10 * 1024 * 1024; // refuse upstream bodies larger than this
-const TIMEOUT_MS = 15_000;
+const TIMEOUT_MS = 25_000;
 const MAX_REDIRECTS = 5;
 const CACHE_SECONDS = 300;
+
+// Some sites (typically behind a bot filter) reject the first request. If so we retry once
+// with browser-style headers. Override the first User-Agent with the UPSTREAM_USER_AGENT variable.
+const DEFAULT_UA = 'Mozilla/5.0 (compatible; RSSProxy/1.0)';
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const shouldRetry = (status) => status === 403 || status === 406 || (status >= 520 && status <= 530);
 
 const CONTENT_TYPES = {
   rss: 'application/rss+xml; charset=utf-8',
@@ -30,7 +37,7 @@ class HttpError extends Error {
 export default {
   async fetch(request, env, ctx) {
     try {
-      return await handle(request, ctx);
+      return await handle(request, env, ctx);
     } catch (err) {
       if (err instanceof HttpError) return plain(err.status, err.message);
       if (err instanceof FeedError) return plain(422, err.message);
@@ -40,7 +47,7 @@ export default {
   },
 };
 
-async function handle(request, ctx) {
+async function handle(request, env, ctx) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return plain(405, 'Method not allowed', { Allow: 'GET, HEAD' });
   }
@@ -59,8 +66,13 @@ async function handle(request, ctx) {
     if (hit) return hit;
   }
 
-  const upstream = await fetchUpstream(target, self.hostname);
-  if (!upstream.ok) throw new HttpError(502, `Upstream returned HTTP ${upstream.status}`);
+  const { res: upstream, retried } = await fetchUpstream(target, self.hostname, env);
+  if (!upstream.ok) {
+    throw new HttpError(
+      502,
+      `Upstream returned HTTP ${upstream.status}` + (retried ? ' (also after retrying with browser-style headers)' : ''),
+    );
+  }
 
   const bytes = await readLimited(upstream, MAX_BYTES);
   const text = decodeBody(bytes, upstream.headers.get('content-type') ?? '');
@@ -145,21 +157,46 @@ function isPrivateHost(h) {
   return false;
 }
 
-async function fetchUpstream(start, selfHost) {
+async function fetchUpstream(start, selfHost, env) {
   const signal = AbortSignal.timeout(TIMEOUT_MS);
-  let url = start;
+  const profiles = [
+    {
+      headers: {
+        'User-Agent': env?.UPSTREAM_USER_AGENT || DEFAULT_UA,
+        Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
+      },
+      // Cache successful responses only. A bare cacheTtl would also cache error pages.
+      cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': CACHE_SECONDS, '300-599': -1 } },
+    },
+    {
+      headers: {
+        'User-Agent': BROWSER_UA,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+      cf: {},
+    },
+  ];
 
+  let res;
+  for (let attempt = 0; attempt < profiles.length; attempt++) {
+    res = await fetchFollowingRedirects(start, selfHost, profiles[attempt], signal);
+    if (!shouldRetry(res.status)) return { res, retried: attempt > 0 };
+    if (attempt < profiles.length - 1) res.body?.cancel();
+  }
+  return { res, retried: true };
+}
+
+async function fetchFollowingRedirects(start, selfHost, profile, signal) {
+  let url = start;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     let res;
     try {
       res = await fetch(url.href, {
         redirect: 'manual', // every hop is re-validated
         signal,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; RSSProxy/1.0)',
-          Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
-        },
-        cf: { cacheTtl: CACHE_SECONDS, cacheEverything: true },
+        headers: profile.headers,
+        cf: profile.cf,
       });
     } catch (err) {
       throw new HttpError(502, err?.name === 'TimeoutError' ? 'Upstream timed out' : 'Could not reach the upstream feed');

@@ -170,3 +170,40 @@ test('WordPress feed (CDATA, extension namespaces, <site>/<post-id>) passes thro
   assert.match(r.xml, /<site xmlns="com-wordpress:feed-additions:1">192061645<\/site>/);
   assert.match(r.xml, /<media:content url="[^"]+" medium="image"\/>/);
 });
+
+// --- Upstream rejects the first request -------------------------------------
+
+const FEED = rss('<item><title>A</title></item>');
+
+test('worker: retries with browser-style headers when the first attempt gets a 520', async () => {
+  const seen = [];
+  globalThis.fetch = async (url, init) => {
+    seen.push(init.headers['User-Agent']);
+    return init.headers['User-Agent'].includes('RSSProxy') ? new Response('', { status: 520 }) : new Response(FEED);
+  };
+  const res = await worker.fetch(new Request('https://rssproxy.dev/p=https://e.com/feed'), {}, { waitUntil() {} });
+  assert.equal(res.status, 200);
+  assert.equal(seen.length, 2);
+  assert.match(seen[1], /Chrome/);
+});
+
+test('worker: UPSTREAM_USER_AGENT overrides the first User-Agent', async () => {
+  let ua;
+  globalThis.fetch = async (url, init) => { ua = init.headers['User-Agent']; return new Response(FEED); };
+  await worker.fetch(new Request('https://rssproxy.dev/p=https://e.com/feed'), { UPSTREAM_USER_AGENT: 'MyReader/2' }, { waitUntil() {} });
+  assert.equal(ua, 'MyReader/2');
+});
+
+test('worker: still failing after retry gives a clear 502 and does not retry a plain 404', async () => {
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response('', { status: 520 }); };
+  let res = await worker.fetch(new Request('https://rssproxy.dev/p=https://e.com/feed'), {}, { waitUntil() {} });
+  assert.equal(res.status, 502);
+  assert.match(await res.text(), /520.*retrying/);
+  assert.equal(calls, 2);
+
+  calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response('', { status: 404 }); };
+  res = await worker.fetch(new Request('https://rssproxy.dev/p=https://e.com/feed'), {}, { waitUntil() {} });
+  assert.equal(calls, 1);
+});
