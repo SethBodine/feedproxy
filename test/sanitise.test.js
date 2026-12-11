@@ -207,3 +207,37 @@ test('worker: still failing after retry gives a clear 502 and does not retry a p
   res = await worker.fetch(new Request('https://rssproxy.dev/p=https://e.com/feed'), {}, { waitUntil() {} });
   assert.equal(calls, 1);
 });
+
+test('worker: 502 message lists every attempt and redirect hop, plus the build marker', async () => {
+  globalThis.fetch = async (url) =>
+    url === 'https://e.com/feed'
+      ? new Response('', { status: 301, headers: { location: '/feed/' } })
+      : new Response('', { status: 520 });
+  const res = await worker.fetch(new Request('https://rssproxy.dev/p=https://e.com/feed'), {}, { waitUntil() {} });
+  const body = await res.text();
+  assert.equal(res.status, 502);
+  assert.match(body, /attempt 1 \(built-in default, User-Agent "RSSProxy\/1\.0"\): https:\/\/e\.com\/feed -> 301 ; https:\/\/e\.com\/feed\/ -> 520/);
+  assert.match(body, /attempt 2 \(browser-style headers\)/);
+  assert.match(body, /proxy build /);
+});
+
+test('worker: a bad UPSTREAM_USER_AGENT falls back to the built-in default and the error shows what was sent', async () => {
+  const seen = [];
+  globalThis.fetch = async (url, init) => {
+    seen.push(init.headers['User-Agent']);
+    return init.headers['User-Agent'] === 'RSSProxy/1.0' ? new Response(FEED) : new Response('', { status: 520 });
+  };
+  const bad = '  "Mozilla/5.0 (Windows NT 10.0) Chrome/131"  ';
+  let res = await worker.fetch(new Request('https://rssproxy.dev/p=https://e.com/feed'), { UPSTREAM_USER_AGENT: bad }, { waitUntil() {} });
+  assert.equal(res.status, 200); // recovered via the built-in default
+  assert.deepEqual(seen, ['Mozilla/5.0 (Windows NT 10.0) Chrome/131', 'RSSProxy/1.0']); // quotes/spaces stripped
+
+  globalThis.fetch = async () => new Response('', { status: 520 });
+  res = await worker.fetch(new Request('https://rssproxy.dev/p=https://e.com/feed'), { UPSTREAM_USER_AGENT: 'Foo/1' }, { waitUntil() {} });
+  const body = await res.text();
+  assert.equal(res.status, 502);
+  assert.match(body, /attempt 1 \(UPSTREAM_USER_AGENT variable, User-Agent "Foo\/1"\): https:\/\/e\.com\/feed -> 520/);
+  assert.match(body, /attempt 2 \(built-in default, User-Agent "RSSProxy\/1\.0"\)/);
+  assert.match(body, /attempt 3 \(browser-style headers\)/);
+  assert.match(body, /proxy build /);
+});

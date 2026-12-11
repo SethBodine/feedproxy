@@ -99,6 +99,19 @@ Some sites sit behind a bot filter that rejects requests from cloud servers even
 
 - The proxy first sends the plain User-Agent `RSSProxy/1.0`. Some sites reject browser-style User-Agents from non-browser clients: cybersecuritynews.com answers `520` to Chrome-style and `Mozilla/5.0 (compatible; …)` strings, but serves `RSSProxy/1.0`, `curl/x` and most other plain ones (tested). Other sites block the opposite way, so on `403`, `406` or `520`–`530` the proxy retries once with a Chrome-style User-Agent and full browser headers.
 - To change the first User-Agent, add an environment variable `UPSTREAM_USER_AGENT` (use a **non-browser** value such as `RSSProxy/1.0` or `curl/8.0` unless you know the site wants a browser one) (Pages: **Settings → Variables and Secrets**; Workers: same place) and redeploy.
+- If `UPSTREAM_USER_AGENT` is set, it is tried first, then the built-in `RSSProxy/1.0`, then the browser-style request, so a bad value cannot break feeds. Surrounding spaces and quote marks in the value are stripped.
+- When every attempt fails, the `502` body lists each attempt: where the User-Agent came from (variable or built-in), its exact value in quotes, every redirect hop with its status, and a `proxy build` marker so you can tell which version is deployed. Example:
+
+  ```
+  Upstream returned HTTP 520 (also after retrying with browser-style headers)
+
+  attempt 1 (UPSTREAM_USER_AGENT variable, User-Agent "Mozilla/5.0 …"): https://example.com/feed -> 301 ; https://example.com/feed/ -> 520
+  attempt 2 (built-in default, User-Agent "RSSProxy/1.0"): …
+  attempt 3 (browser-style headers): …
+  (proxy build 2026-12-11-diag2)
+  ```
+
+  The User-Agent value is shown to anyone who triggers an error, so don't put anything secret in it.
 - Errors are never cached. If you changed something and still see an old error for a few minutes, test with a throwaway query string on the *target* URL, e.g. `/p=https://example.com/feed?x=1`.
 - Subrequests from a Worker to another Cloudflare-hosted site carry a `CF-Worker` header that some sites' rules block. That header can't be removed from a Worker, so if the retry still fails, the site owner would have to allow it. Nothing in this code can work around that.
 

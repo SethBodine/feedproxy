@@ -12,6 +12,7 @@ const MAX_BYTES = 10 * 1024 * 1024; // refuse upstream bodies larger than this
 const TIMEOUT_MS = 25_000;
 const MAX_REDIRECTS = 5;
 const CACHE_SECONDS = 300;
+const BUILD = '2026-12-11-diag2'; // shown in upstream error messages so you can tell which version is deployed
 
 // Sites with bot filters disagree about what they accept. cybersecuritynews.com, for example, answers
 // 520 to "Mozilla/5.0 (compatible; ...)" and Chrome-style User-Agents but serves plain ones such as
@@ -69,11 +70,13 @@ async function handle(request, env, ctx) {
     if (hit) return hit;
   }
 
-  const { res: upstream, retried } = await fetchUpstream(target, self.hostname, env);
+  const { res: upstream, retried, trail } = await fetchUpstream(target, self.hostname, env);
   if (!upstream.ok) {
     throw new HttpError(
       502,
-      `Upstream returned HTTP ${upstream.status}` + (retried ? ' (also after retrying with browser-style headers)' : ''),
+      `Upstream returned HTTP ${upstream.status}` +
+        (retried ? ' (also after retrying with browser-style headers)' : '') +
+        `\n${trail.join('\n')}\n(proxy build ${BUILD})`,
     );
   }
 
@@ -162,40 +165,52 @@ function isPrivateHost(h) {
 
 async function fetchUpstream(start, selfHost, env) {
   const signal = AbortSignal.timeout(TIMEOUT_MS);
-  const profiles = [
-    {
-      headers: {
-        'User-Agent': env?.UPSTREAM_USER_AGENT || DEFAULT_UA,
-        Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
-      },
-      // Cache successful responses only. A bare cacheTtl would also cache error pages.
-      cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': CACHE_SECONDS, '300-599': -1 } },
-    },
-    {
-      headers: {
-        'User-Agent': BROWSER_UA,
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'Upgrade-Insecure-Requests': '1',
-        'Sec-Fetch-Dest': 'document',
-        'Sec-Fetch-Mode': 'navigate',
-        'Sec-Fetch-Site': 'none',
-        'Sec-Fetch-User': '?1',
-      },
-      cf: {},
-    },
-  ];
+  const feedAccept = 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8';
+  // Cache successful responses only. A bare cacheTtl would also cache error pages.
+  const cf = { cacheEverything: true, cacheTtlByStatus: { '200-299': CACHE_SECONDS, '300-599': -1 } };
+  const plain = (source, ua) => ({
+    label: `${source}, User-Agent ${JSON.stringify(ua)}`, // JSON quoting makes stray spaces/quotes visible
+    headers: { 'User-Agent': ua, Accept: feedAccept },
+    cf,
+  });
 
+  // Dashboard values often arrive with surrounding spaces or quote marks; strip them.
+  const custom = String(env?.UPSTREAM_USER_AGENT ?? '').trim().replace(/^(["'])(.*)\1$/, '$2').trim();
+
+  const profiles = [];
+  if (custom && custom !== DEFAULT_UA) profiles.push(plain('UPSTREAM_USER_AGENT variable', custom));
+  profiles.push(plain('built-in default', DEFAULT_UA)); // so a bad variable cannot break feeds
+  profiles.push({
+    label: 'browser-style headers',
+    headers: {
+      'User-Agent': BROWSER_UA,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9',
+      'Upgrade-Insecure-Requests': '1',
+      'Sec-Fetch-Dest': 'document',
+      'Sec-Fetch-Mode': 'navigate',
+      'Sec-Fetch-Site': 'none',
+      'Sec-Fetch-User': '?1',
+    },
+    cf: {},
+  });
+
+  const trail = [];
   let res;
   for (let attempt = 0; attempt < profiles.length; attempt++) {
-    res = await fetchFollowingRedirects(start, selfHost, profiles[attempt], signal);
-    if (!shouldRetry(res.status)) return { res, retried: attempt > 0 };
+    const hops = [];
+    try {
+      res = await fetchFollowingRedirects(start, selfHost, profiles[attempt], signal, hops);
+    } finally {
+      trail.push(`attempt ${attempt + 1} (${profiles[attempt].label}): ${hops.join(' ; ') || 'no response'}`);
+    }
+    if (!shouldRetry(res.status)) return { res, retried: attempt > 0, trail };
     if (attempt < profiles.length - 1) res.body?.cancel();
   }
-  return { res, retried: true };
+  return { res, retried: true, trail };
 }
 
-async function fetchFollowingRedirects(start, selfHost, profile, signal) {
+async function fetchFollowingRedirects(start, selfHost, profile, signal, hops) {
   let url = start;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     let res;
@@ -207,8 +222,10 @@ async function fetchFollowingRedirects(start, selfHost, profile, signal) {
         cf: profile.cf,
       });
     } catch (err) {
+      hops.push(`${url.href} -> ${err?.name === 'TimeoutError' ? 'timeout' : 'network error'}`);
       throw new HttpError(502, err?.name === 'TimeoutError' ? 'Upstream timed out' : 'Could not reach the upstream feed');
     }
+    hops.push(`${url.href} -> ${res.status}`);
 
     const location = res.headers.get('location');
     if (res.status >= 300 && res.status < 400 && location) {
