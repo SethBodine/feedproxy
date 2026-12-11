@@ -75,6 +75,9 @@
 <figure class="aligncenter size-large"><img decoding="async" alt="" src="https://blogger.googleusercontent.com/img/b/x/s1600/Screenshot%202026-12-10%20123126%20%281%29.webp"></figure>
 </div>
 <p class="wp-block-paragraph">Microsoft’s Exchange Team guidance says the service can apply the protection automatically.</p>
+<script async src="https://example.com/widget.js"></script>
+<script>document.write("x")</script>
+<p onclick="evil()">click</p>
 ]]></content:encoded>
 					
 		

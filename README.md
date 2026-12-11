@@ -117,6 +117,27 @@ Some sites sit behind a bot filter that rejects requests from cloud servers even
 
 ---
 
+## Strict mode: passing the W3C feed validator
+
+The output of the proxy is meant to come back from <https://validator.w3.org/feed/> with **no errors and no warnings**. Besides the RFC checks above, these rules (ported from the validator's own source, so they match what it reports) are on by default:
+
+| Rule | What the proxy does |
+|---|---|
+| **Self link** (`atom:link rel="self"`) | Always set to the URL the feed is served from (the proxy URL), added if the feed has none, extra `rel="self"` links removed. This is the only rule here that is not switched off by `RELAXED`. |
+| **Channel image** | RSS `<image>` is removed unless its URL ends in `.gif`, `.jpg`, `.jpeg` or `.png` (e.g. `.webp` is dropped). |
+| **Unrecognised namespaces** | Elements, attributes and `xmlns` declarations in namespaces the validator does not know are removed (e.g. WordPress `<site>`/`<post-id>`). **This includes Podcasting 2.0 (`podcast:`) and YouTube (`yt:`) tags.** Well-known ones (`itunes:`, `media:`, `content:`, `dc:`, `atom:`, `georss:`, …) are kept. |
+| **HTML inside `description`, `content:encoded`, Atom `content type="html"`** | `<script>`, `<style>`, `<iframe>`, `<object>` and any element the validator does not accept are removed; `on…=` attributes and `javascript:` URLs are removed; `style="…"` keeps only the declarations the validator accepts (so `max-height` goes, `height` stays). Safe markup is left byte-for-byte. |
+
+The HTML pass is a tag scanner meant to satisfy feed validators. It is **not** a substitute for sanitising HTML before you display it on a web page.
+
+### Turning the content-removing rules off
+
+Set the environment variable `RELAXED` to `1` (Pages: **Settings → Variables and Secrets**, then redeploy). Then the image, namespace and HTML rules are skipped and only RFC-level problems are fixed. Use this if you rely on `podcast:` tags or need article HTML untouched. The self link is still rewritten.
+
+The generated `src/validator-data.js` holds the validator's allow-lists (HTML elements, CSS properties, namespaces). It comes from <https://github.com/w3c/feedvalidator> (`validators.py`, `base.py`); regenerate it from there if the validator changes.
+
+---
+
 ## Conditional requests (ETag / Last-Modified)
 
 Every successful response carries `ETag` and (when known) `Last-Modified`, and the proxy answers `If-None-Match` / `If-Modified-Since` with `304 Not Modified` and no body, so feed readers only download a feed when it changed.
@@ -124,11 +145,11 @@ Every successful response carries `ETag` and (when known) `Last-Modified`, and t
 | Header | Value |
 |---|---|
 | `Last-Modified` | The origin's own `Last-Modified`. If it sends none, the newest valid date inside the feed (`lastBuildDate`/`pubDate`, or Atom `updated`). Dates in the future are ignored. If there is no usable date the header is omitted rather than invented. |
-| `ETag` | The origin's ETag, reflected as a **weak** tag with a version: `W/"up-<origin etag>-v1"`. It is weak because the proxy's bytes are the *cleaned* feed, not the origin's. If the origin sends no ETag, a hash of the cleaned output is used instead (`"<32 hex>"`). |
+| `ETag` | The origin's ETag, reflected as a **weak** tag with a version: `W/"up-<origin etag>-v2"`. It is weak because the proxy's bytes are the *cleaned* feed, not the origin's. If the origin sends no ETag, a hash of the cleaned output is used instead (`"<32 hex>"`). |
 
 Because the origin's ETag is reflected, a reader's `If-None-Match` is **forwarded to the origin**. If the origin answers `304`, the proxy answers `304` immediately, without downloading, parsing or re-serialising the feed. `If-Modified-Since` and hash-based ETags are answered by the proxy itself (including from its own cache, without contacting the origin).
 
-The `-v1` in the tag is `OUTPUT_VERSION` in `src/index.js`. **Bump it whenever you change what the sanitiser outputs**, so readers that hold an old tag fetch the feed again instead of getting a `304` for stale content.
+The `-v2` in the tag is `OUTPUT_VERSION` in `src/index.js`. **Bump it whenever you change what the sanitiser outputs**, so readers that hold an old tag fetch the feed again instead of getting a `304` for stale content.
 
 ---
 
@@ -189,7 +210,7 @@ Elements from other namespaces (`content:encoded`, `dc:creator`, `media:content`
 - **Relative links** (`/post/1`) are not valid URIs and are removed.
 - **Errors:** `400` bad URL, `403` blocked host, `413` too large, `422` not a feed, `502` upstream failed.
 - Responses are cached for 5 minutes.
-- **CPU:** parsing costs a few ms per 100 KB. The free plan allows 10 ms CPU per request, so large feeds need the Workers Paid plan.
+- **CPU:** parsing and strict checks cost roughly 5–7 ms per 100 KB (about half that with `RELAXED=1`). The free plan allows 10 ms CPU per request, so large feeds need the Workers Paid plan.
 - **Open proxy:** anyone who knows the URL can use it. Add a Cloudflare WAF rate-limiting rule if that matters.
 
 ## Layout
@@ -201,7 +222,9 @@ src/index.js         routing, safe upstream fetch, response
 src/encoding.js      charset detection
 src/xml.js           forgiving parser + strict serializer
 src/rfc.js           RFC validators
-src/sanitise.js      RSS / Atom rules
+src/sanitise.js      RSS / Atom rules, namespaces, self link
+src/html.js          HTML/CSS cleaning for feed content (validator rules)
+src/validator-data.js  generated allow-lists from the W3C validator
 scripts/check.mjs    `npm run check` — show what would be changed
 test/                node --test (+ a real-world WordPress fixture)
 ```

@@ -159,9 +159,9 @@ test('unclosed <item> does not swallow the next one (items stay siblings and get
 // --- Real-world fixture: WordPress feed (cybersecuritynews.com) ---------------
 import { readFileSync } from 'node:fs';
 
-test('WordPress feed (CDATA, extension namespaces, <site>/<post-id>) passes through with no removals', () => {
+test('WordPress feed passes through untouched in relaxed mode', () => {
   const src = readFileSync(new URL('./fixtures/cybersecuritynews-sample.xml', import.meta.url), 'utf8');
-  const r = sanitiseFeed(src);
+  const r = sanitiseFeed(src, { relaxed: true });
   assert.deepEqual([r.removed, r.repaired, r.warnings], [[], [], []]);
   assert.equal((r.xml.match(/<item>/g) || []).length, 3);
   assert.match(r.xml, /<description><!\[CDATA\[<p>Bunnings has disclosed/);
@@ -253,7 +253,7 @@ test('etag: origin ETag and Last-Modified are reflected (ETag is weak and versio
     new Response(FEED, { headers: { etag: '"abc123"', 'last-modified': 'Mon, 09 Nov 2026 08:00:00 GMT' } });
   const res = await ask();
   assert.equal(res.status, 200);
-  assert.equal(res.headers.get('etag'), 'W/"up-abc123-v1"');
+  assert.equal(res.headers.get('etag'), 'W/"up-abc123-v2"');
   assert.equal(res.headers.get('last-modified'), 'Mon, 09 Nov 2026 08:00:00 GMT');
 });
 
@@ -282,25 +282,25 @@ test('304: reader ETag is forwarded to the origin and an origin 304 becomes a 30
     sent = init.headers['If-None-Match'];
     return new Response(null, { status: 304, headers: { etag: '"abc123"' } });
   };
-  const res = await ask({ 'If-None-Match': 'W/"up-abc123-v1"' });
+  const res = await ask({ 'If-None-Match': 'W/"up-abc123-v2"' });
   assert.equal(sent, '"abc123"');
   assert.equal(res.status, 304);
-  assert.equal(res.headers.get('etag'), 'W/"up-abc123-v1"');
+  assert.equal(res.headers.get('etag'), 'W/"up-abc123-v2"');
   assert.equal(await res.text(), '');
 });
 
 test('304: origin changed -> full 200 with the new ETag', async () => {
   globalThis.fetch = async () => new Response(FEED, { headers: { etag: '"def456"' } });
-  const res = await ask({ 'If-None-Match': 'W/"up-abc123-v1"' });
+  const res = await ask({ 'If-None-Match': 'W/"up-abc123-v2"' });
   assert.equal(res.status, 200);
-  assert.equal(res.headers.get('etag'), 'W/"up-def456-v1"');
+  assert.equal(res.headers.get('etag'), 'W/"up-def456-v2"');
   assert.match(await res.text(), /<item>/);
 });
 
 test('304: a tag from an older OUTPUT_VERSION is not forwarded and always refetches', async () => {
   let sent = 'unset';
   globalThis.fetch = async (url, init) => { sent = init.headers['If-None-Match']; return new Response(FEED, { headers: { etag: '"abc123"' } }); };
-  const res = await ask({ 'If-None-Match': 'W/"up-abc123-v0"' });
+  const res = await ask({ 'If-None-Match': 'W/"up-abc123-v1"' });
   assert.equal(sent, undefined);
   assert.equal(res.status, 200);
 });
@@ -359,4 +359,104 @@ test('304: served from the proxy cache without contacting the origin', async () 
   } finally {
     delete globalThis.caches;
   }
+});
+
+// --- Strict validator rules (ported from the W3C feed validator) ------------
+import { sanitiseHtml, unsafeCss } from '../src/html.js';
+
+const SELF = 'https://rssfeedproxy.pages.dev/p=https://cybersecuritynews.com/feed?x=1';
+
+test('strict: the WordPress feed loses exactly what the W3C validator complains about', () => {
+  const src = readFileSync(new URL('./fixtures/cybersecuritynews-sample.xml', import.meta.url), 'utf8');
+  const r = sanitiseFeed(src, { selfUrl: SELF });
+  assert.doesNotMatch(r.xml, /<script|onclick|max-height|com-wordpress|<site|<post-id|<image>/);
+  assert.match(r.xml, new RegExp(`<atom:link href="${SELF.replace(/[?.]/g, '\\$&')}" rel="self"`));
+  // everything else survives
+  assert.equal((r.xml.match(/<item>/g) || []).length, 3);
+  assert.match(r.xml, /<description><!\[CDATA\[<p>Bunnings has disclosed/);
+  assert.match(r.xml, /style="height: 1em;"/); // safe declaration kept, unsafe one dropped
+  assert.match(r.xml, /<media:content url=/);
+  assert.match(r.xml, /<dc:creator>/);
+});
+
+test('html: safe markup is returned byte-for-byte', () => {
+  const html = '<p class="a" style="color: red; width: 50%;">Hi <a href="https://e.com/?a=1&amp;b=2">link</a><br/><img src="x.png" alt="y" /></p><!-- c -->';
+  assert.equal(sanitiseHtml(html), html);
+});
+
+test('html: scripts, handlers, javascript: URLs and unsafe CSS are removed', () => {
+  assert.equal(sanitiseHtml('a<script>alert(1)</script>b<script src="x.js"></script>c<script src="y"/>d'), 'abcd');
+  assert.equal(sanitiseHtml('<p onclick="evil()" class="k">x</p>'), '<p class="k">x</p>');
+  assert.equal(sanitiseHtml('<a href="JaVa&#x73;cript:alert(1)" title="t">x</a>'), '<a title="t">x</a>');
+  assert.equal(sanitiseHtml('<p style="max-height: 1em; color: red">x</p>'), '<p style="color: red;">x</p>');
+  assert.equal(sanitiseHtml('<p style="max-height: 1em">x</p>'), '<p>x</p>');
+  assert.equal(sanitiseHtml('<p style="background:linear-gradient(180deg,rgb(1,2,3) 83%,rgb(4,5,6) 100%)">x</p>'), '<p>x</p>');
+  assert.equal(sanitiseHtml('<div>a<iframe src="x">fallback</iframe><custom-tag>b</custom-tag></div>'), '<div>ab</div>');
+});
+
+test('css: validator rules', () => {
+  assert.deepEqual(unsafeCss('height: 1em; width: 10px;'), []);
+  assert.deepEqual(unsafeCss('max-height: 1em'), ['max-height']);
+  assert.notDeepEqual(unsafeCss('background: url(javascript:x)'), []);
+});
+
+test('strict: only GIF/JPEG/PNG channel images are kept (relaxed keeps all)', () => {
+  const img = (u) => rss('<item><title>A</title></item>', `<image><url>${u}</url><title>T</title><link>https://e.com/</link></image>`);
+  assert.match(sanitiseFeed(img('https://e.com/a.png')).xml, /<image>/);
+  assert.match(sanitiseFeed(img('https://e.com/a.JPEG')).xml, /<image>/);
+  assert.doesNotMatch(sanitiseFeed(img('https://e.com/a.webp')).xml, /<image>/);
+  assert.match(sanitiseFeed(img('https://e.com/a.webp'), { relaxed: true }).xml, /<image>/);
+});
+
+test('strict: namespaces the validator does not know are removed; known and xml: ones stay', () => {
+  const src =
+    '<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:podcast="https://podcastindex.org/namespace/1.0">' +
+    '<channel><title>T</title><link>https://e.com/</link><description xml:lang="en">D</description>' +
+    '<item><title>A</title><itunes:explicit>no</itunes:explicit><podcast:funding url="https://e.com/f">x</podcast:funding>' +
+    '<x:y xmlns:x="urn:unknown">z</x:y></item></channel></rss>';
+  const strict = sanitiseFeed(src).xml;
+  assert.match(strict, /itunes:explicit/);
+  assert.match(strict, /xml:lang="en"/);
+  assert.doesNotMatch(strict, /podcast:|podcastindex|urn:unknown|<x:y/);
+  const relaxed = sanitiseFeed(src, { relaxed: true }).xml;
+  assert.match(relaxed, /podcast:funding/);
+  assert.match(relaxed, /<x:y xmlns:x="urn:unknown">z<\/x:y>/);
+});
+
+test('self link: rewritten, added when missing (RSS and Atom), untouched without selfUrl', () => {
+  const withSelf = rss('<item><title>A</title></item>', '<atom:link href="https://origin.com/feed" rel="self" type="application/rss+xml"/>')
+    .replace('<rss version="2.0">', '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">');
+  let r = sanitiseFeed(withSelf, { selfUrl: SELF });
+  assert.equal((r.xml.match(/rel="self"/g) || []).length, 1);
+  assert.match(r.xml, /atom:link href="https:\/\/rssfeedproxy\.pages\.dev/);
+  assert.doesNotMatch(r.xml, /origin\.com/);
+
+  r = sanitiseFeed(rss('<item><title>A</title></item>'), { selfUrl: SELF });
+  assert.match(r.xml, /xmlns:atom="http:\/\/www\.w3\.org\/2005\/Atom"/);
+  assert.match(r.xml, /<atom:link href="[^"]+" rel="self" type="application\/rss\+xml"\/>/);
+
+  const atom = '<feed xmlns="http://www.w3.org/2005/Atom"><id>urn:x</id><title>T</title><updated>2026-01-01T00:00:00Z</updated>' +
+    '<link rel="self" href="https://origin.com/atom"/><entry><id>urn:1</id><title>E</title><updated>2026-01-01T00:00:00Z</updated></entry></feed>';
+  r = sanitiseFeed(atom, { selfUrl: SELF });
+  assert.match(r.xml, /<link rel="self" href="https:\/\/rssfeedproxy\.pages\.dev[^"]+"\/>/);
+  assert.equal((r.xml.match(/<entry>/g) || []).length, 1);
+
+  assert.doesNotMatch(sanitiseFeed(rss('<item><title>A</title></item>')).xml, /rel="self"/);
+});
+
+test('worker: self link is the request URL, and RELAXED=1 keeps validator-unfriendly content', async () => {
+  const feed = rss(
+    '<item><title>A</title><description><![CDATA[<p onclick="x()">hi</p><script>1</script>]]></description></item>',
+    '<image><url>https://e.com/a.webp</url><title>T</title><link>https://e.com/</link></image>',
+  );
+  globalThis.fetch = async () => new Response(feed);
+  const strict = await (await ask()).text();
+  assert.match(strict, /<atom:link href="https:\/\/rssproxy\.dev\/p=https:\/\/e\.com\/feed" rel="self"/);
+  assert.doesNotMatch(strict, /onclick|<script|<image>/);
+
+  globalThis.fetch = async () => new Response(feed);
+  const relaxed = await (await ask({}, { RELAXED: '1' })).text();
+  assert.match(relaxed, /onclick/);
+  assert.match(relaxed, /<image>/);
+  assert.match(relaxed, /rel="self"/); // the self link is always set
 });

@@ -12,9 +12,9 @@ const MAX_BYTES = 10 * 1024 * 1024; // refuse upstream bodies larger than this
 const TIMEOUT_MS = 25_000;
 const MAX_REDIRECTS = 5;
 const CACHE_SECONDS = 300;
-const BUILD = '2026-12-11-etag1';
+const BUILD = '2026-12-11-strict1';
 // Part of every ETag we hand out. Bump it whenever the sanitiser's output changes, so readers revalidate.
-const OUTPUT_VERSION = 'v1'; // shown in upstream error messages so you can tell which version is deployed
+const OUTPUT_VERSION = 'v2'; // shown in upstream error messages so you can tell which version is deployed
 
 // Sites with bot filters disagree about what they accept. cybersecuritynews.com, for example, answers
 // 520 to "Mozilla/5.0 (compatible; ...)" and Chrome-style User-Agents but serves plain ones such as
@@ -103,7 +103,10 @@ async function handle(request, env, ctx) {
 
   const bytes = await readLimited(upstream, MAX_BYTES);
   const text = decodeBody(bytes, upstream.headers.get('content-type') ?? '');
-  const result = sanitiseFeed(text);
+  const result = sanitiseFeed(text, {
+    selfUrl: request.url,
+    relaxed: /^(1|true|yes)$/i.test(String(env?.RELAXED ?? '')),
+  });
 
   if (result.removed.length || result.repaired.length || result.warnings.length) {
     console.log(JSON.stringify({ feed: target.href, ...result, xml: undefined }));

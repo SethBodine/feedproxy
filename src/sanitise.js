@@ -11,10 +11,13 @@
 
 import { parseXml, serialize } from './xml.js';
 import * as rfc from './rfc.js';
+import { sanitiseHtml } from './html.js';
+import { VALIDATOR } from './validator-data.js';
 
 export class FeedError extends Error {}
 
 const ATOM_NS = 'http://www.w3.org/2005/Atom';
+const CONTENT_NS = 'http://purl.org/rss/1.0/modules/content/';
 
 // Prefixes that are commonly used without being declared. Declaring them on the
 // root is the least destructive repair; unknown undeclared prefixes are removed.
@@ -124,57 +127,77 @@ function dedupe(ctx, parent, names) {
 // Namespaces: every prefix in use must be declared
 // ---------------------------------------------------------------------------
 
-function fixNamespaces(root, ctx) {
-  const needed = new Map();
+/**
+ * Every prefix in use must be declared (well-known ones are declared on the root, unknown ones are
+ * removed). With `allowed` set, elements/attributes/declarations in namespaces that are not in that
+ * set are removed too. Each kept element gets `el.ns` (its namespace URI, or null).
+ */
+function fixNamespaces(root, ctx, allowed) {
+  const needed = new Map(); // well-known prefixes that were used without a declaration
+  const isKnown = (uri) => !allowed || allowed.has(uri);
 
-  const walk = (el, scope) => {
-    let local = scope;
+  const walk = (el, scope, isRoot) => {
     el.attrs = el.attrs.filter(([k, v]) => !(k.startsWith('xmlns:') && (v === '' || k === 'xmlns:xmlns')));
-    const declared = el.attrs.filter(([k]) => k.startsWith('xmlns:')).map(([k]) => k.slice(6));
-    if (declared.length) local = new Set([...scope, ...declared]);
+    let local = scope;
+    const decls = el.attrs.filter(([k]) => k === 'xmlns' || k.startsWith('xmlns:'));
+    if (decls.length) {
+      local = new Map(scope);
+      for (const [k, v] of decls) local.set(k === 'xmlns' ? '' : k.slice(6), v);
+    }
 
-    const known = (p) => p === 'xml' || local.has(p) || needed.has(p);
-    const declare = (p) => {
-      if (!KNOWN_NS[p]) return false;
-      needed.set(p, KNOWN_NS[p]);
-      return true;
+    const resolve = (prefix) => {
+      if (local.has(prefix)) return local.get(prefix);
+      if (needed.has(prefix)) return needed.get(prefix);
+      const uri = KNOWN_NS[prefix];
+      if (uri && isKnown(uri)) needed.set(prefix, uri);
+      return uri;
     };
 
-    el.attrs = el.attrs.filter(([k]) => {
-      const ci = k.indexOf(':');
-      if (ci <= 0 || k.startsWith('xmlns:')) return true;
-      const p = k.slice(0, ci);
-      if (known(p) || declare(p)) return true;
-      ctx.removed.push(`attribute ${k} on <${el.name}> uses an undeclared namespace prefix`);
-      return false;
-    });
-
-    el.children = el.children.filter((c) => {
-      if (c.t !== 'el') return true;
-      const ci = c.name.indexOf(':');
-      if (ci > 0) {
-        // children's own declarations count, so look at them first
-        const p = c.name.slice(0, ci);
-        const declaredOnChild = c.attrs.some(([k]) => k === `xmlns:${p}`);
-        if (!declaredOnChild && !known(p) && !declare(p)) {
-          ctx.removed.push(`<${c.name}> uses an undeclared namespace prefix`);
-          return false;
-        }
+    const ci = el.name.indexOf(':');
+    const uri = ci > 0 ? resolve(el.name.slice(0, ci)) : (local.get('') ?? null);
+    if (!isRoot) {
+      if (uri === undefined) {
+        ctx.removed.push(`<${el.name}> uses an undeclared namespace prefix`);
+        return false;
       }
-      walk(c, local);
+      if (uri !== null && !isKnown(uri)) {
+        ctx.removed.push(`<${el.name}> is in a namespace the W3C validator does not recognise (${uri})`);
+        return false;
+      }
+    }
+    el.ns = uri ?? null;
+
+    el.attrs = el.attrs.filter(([k, v]) => {
+      if (k === 'xmlns') return isRoot || isKnown(v);
+      if (k.startsWith('xmlns:')) {
+        if (isKnown(v)) return true;
+        ctx.removed.push(`namespace declaration ${k} (${v}) is not recognised by the W3C validator`);
+        return false;
+      }
+      const i = k.indexOf(':');
+      if (i <= 0 || k.startsWith('xml:')) return true;
+      const attrUri = resolve(k.slice(0, i));
+      if (attrUri === undefined) {
+        ctx.removed.push(`attribute ${k} on <${el.name}> uses an undeclared namespace prefix`);
+        return false;
+      }
+      if (!isKnown(attrUri)) {
+        ctx.removed.push(`attribute ${k} on <${el.name}> is in a namespace the W3C validator does not recognise`);
+        return false;
+      }
       return true;
     });
+
+    el.children = el.children.filter((c) => c.t !== 'el' || walk(c, local, false));
+    return true;
   };
 
-  const rp = root.name.indexOf(':');
-  if (rp > 0) {
-    const p = root.name.slice(0, rp);
-    if (!root.attrs.some(([k]) => k === `xmlns:${p}`) && KNOWN_NS[p]) needed.set(p, KNOWN_NS[p]);
-  }
-  walk(root, new Set());
+  walk(root, new Map(), true);
   for (const [p, uri] of needed) {
-    root.attrs.push([`xmlns:${p}`, uri]);
-    ctx.repaired.push(`declared namespace prefix "${p}"`);
+    if (!root.attrs.some(([k]) => k === `xmlns:${p}`)) {
+      root.attrs.push([`xmlns:${p}`, uri]);
+      ctx.repaired.push(`declared namespace prefix "${p}"`);
+    }
   }
 }
 
@@ -182,7 +205,7 @@ function fixNamespaces(root, ctx) {
 // RSS 2.0
 // ---------------------------------------------------------------------------
 
-function sanitiseRss(root, ctx) {
+function sanitiseRss(root, ctx, strict) {
   const version = attr(root, 'version');
   if (version === undefined || !/^\d+\.\d+$/.test(version.trim())) {
     setAttr(root, 'version', '2.0');
@@ -213,6 +236,15 @@ function sanitiseRss(root, ctx) {
     check(ctx, img, 'link', V.uri, 'URI');
     check(ctx, img, 'width', V.range(1, 144), 'width (1-144)');
     check(ctx, img, 'height', V.range(1, 400), 'height (1-400)');
+    // The W3C validator (and the RSS Advisory Board profile) only accept GIF, JPEG and PNG channel images.
+    const imgUrl = kid(img, 'url');
+    if (strict && imgUrl) {
+      const ext = textOf(imgUrl).trim().split('.').pop().toLowerCase();
+      if (/^\w+$/.test(ext) && !['jpg', 'jpeg', 'gif', 'png'].includes(ext)) {
+        drop(ctx, ch, img, `uses an image format other than GIF/JPEG/PNG (.${ext})`);
+        continue;
+      }
+    }
     if (!kid(img, 'url') || !kid(img, 'title') || !kid(img, 'link')) {
       drop(ctx, ch, img, 'is missing a required url, title or link');
     }
@@ -386,6 +418,72 @@ function sanitiseEntry(entry, ctx) {
 }
 
 // ---------------------------------------------------------------------------
+// Feed-wide passes: HTML content and the self link
+// ---------------------------------------------------------------------------
+
+const localName = (el) => el.name.slice(el.name.indexOf(':') + 1);
+
+function isHtmlElement(el, kind) {
+  if (el.ns === CONTENT_NS && localName(el) === 'encoded') return true;
+  if ((kind === 'rss' || kind === 'rdf') && el.name === 'description') return true;
+  if (kind === 'atom' && el.ns === ATOM_NS && ['summary', 'content', 'title', 'subtitle', 'rights'].includes(el.name)) {
+    return (attr(el, 'type') ?? 'text').trim() === 'html';
+  }
+  return false;
+}
+
+/** Removes scripts, event handlers and CSS that the W3C validator rejects from HTML-carrying elements. */
+function cleanHtmlContent(el, kind, ctx) {
+  for (const c of el.children) {
+    if (c.t !== 'el') continue;
+    if (!isHtmlElement(c, kind)) {
+      cleanHtmlContent(c, kind, ctx);
+      continue;
+    }
+    if (!c.children.every((n) => n.t === 'text' || n.t === 'cdata')) continue;
+    const html = c.children.map((n) => n.v).join('');
+    const cleaned = sanitiseHtml(html);
+    if (cleaned === html) continue;
+    const cdata = c.children.some((n) => n.t === 'cdata') && !cleaned.includes(']]>');
+    c.children = [{ t: cdata ? 'cdata' : 'text', v: cleaned }];
+    ctx.repaired.push(`<${c.name}> unsafe HTML removed (scripts, event handlers, or CSS the W3C validator rejects)`);
+  }
+}
+
+/** The feed's own address is where it is served from, so point rel="self" at the proxy URL. */
+function setSelfLink(root, kind, selfUrl, ctx) {
+  const isSelf = (c) => c.t === 'el' && c.ns === ATOM_NS && localName(c) === 'link' && attr(c, 'rel') === 'self';
+  const holder = kind === 'rss' ? kid(root, 'channel') : root;
+  if (!holder) return;
+
+  const existing = holder.children.filter(isSelf);
+  if (existing.length) {
+    for (const extra of existing.slice(1)) drop(ctx, holder, extra, 'is a duplicate rel="self" link');
+    if (attr(existing[0], 'href') !== selfUrl) {
+      setAttr(existing[0], 'href', selfUrl);
+      ctx.repaired.push('rel="self" link now points at the proxy URL');
+    }
+    return;
+  }
+
+  let name = 'link';
+  let type = 'application/atom+xml';
+  if (kind === 'rss') {
+    let prefix = root.attrs.find(([k, v]) => k.startsWith('xmlns:') && v === ATOM_NS)?.[0].slice(6);
+    if (!prefix) {
+      prefix = 'atom';
+      root.attrs.push(['xmlns:atom', ATOM_NS]);
+    }
+    name = `${prefix}:link`;
+    type = 'application/rss+xml';
+  }
+  const link = { t: 'el', name, ns: ATOM_NS, attrs: [['href', selfUrl], ['rel', 'self'], ['type', type]], children: [] };
+  const firstItem = holder.children.findIndex((c) => c.t === 'el' && (c.name === 'item' || c.name === 'entry'));
+  holder.children.splice(firstItem < 0 ? holder.children.length : firstItem, 0, link);
+  ctx.repaired.push('added a rel="self" link pointing at the proxy URL');
+}
+
+// ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
 
@@ -430,10 +528,14 @@ function newestDate(root, kind) {
 
 /**
  * @param {string} text  the upstream response, already decoded to a string
+ * @param {{ selfUrl?: string, relaxed?: boolean }} [options]
+ *        selfUrl: the URL this feed is served from (used for rel="self")
+ *        relaxed: skip the rules that remove content only because the W3C validator dislikes it
+ *                 (unrecognised namespaces, non-GIF/JPEG/PNG channel images, unsafe HTML/CSS)
  * @returns {{ xml: string, kind: string, removed: string[], repaired: string[], warnings: string[] }}
  * @throws {FeedError} if the input is not an RSS/Atom feed at all
  */
-export function sanitiseFeed(text) {
+export function sanitiseFeed(text, { selfUrl = null, relaxed = false } = {}) {
   const clean = text.replace(/^\uFEFF/, '').replace(INVALID_XML_CHARS, '');
   const { root, prolog } = parseXml(clean, isTextOnly);
   if (!root) throw new FeedError('The upstream response is not XML');
@@ -444,9 +546,12 @@ export function sanitiseFeed(text) {
   }
 
   const ctx = { removed: [], repaired: [], warnings: [] };
-  fixNamespaces(root, ctx);
-  if (kind === 'rss') sanitiseRss(root, ctx);
+  fixNamespaces(root, ctx, relaxed ? null : new Set(VALIDATOR.knownNamespaces));
+  if (kind === 'rss') sanitiseRss(root, ctx, !relaxed);
   else if (kind === 'atom') sanitiseAtom(root, ctx);
+
+  if (!relaxed && kind !== 'other') cleanHtmlContent(root, kind, ctx);
+  if (selfUrl && (kind === 'rss' || kind === 'atom')) setSelfLink(root, kind, selfUrl, ctx);
 
   return { xml: serialize(root, prolog), kind, newestDate: newestDate(root, kind), ...ctx };
 }
