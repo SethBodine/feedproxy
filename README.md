@@ -3,20 +3,27 @@
 A Cloudflare Worker that fetches an RSS/Atom feed, removes anything that is not valid, and serves the result. Nothing else is changed. No runtime dependencies.
 
 ```
-https://rssfeedproxy.pages.dev/p=https://example.com/feed.xml
+https://rssproxy.dev/p=https://example.com/feed.xml
 ```
 
 The target may also be percent-encoded, and may carry its own query string (`/p=https://example.com/feed?a=1&b=2`).
 
 ---
 
-## Deploy: GitHub repo → Cloudflare Workers (auto-deploy on push)
+## Deploy: GitHub repo → Cloudflare (auto-deploy on push)
 
-The code lives in **your GitHub repository**; **Cloudflare pulls it and builds/deploys it** every time you push. You never run a deploy command yourself.
+The code lives in **your GitHub repository**; **Cloudflare pulls it and builds/deploys it** every time you push.
 
-### 1. Put the code in GitHub
+Cloudflare has two products that can host this, and the project's URL tells you which you created:
 
-Create an empty repository on GitHub, then from this folder:
+| URL ends in | Product | Use section |
+|---|---|---|
+| `*.pages.dev` (e.g. `rssfeedproxy.pages.dev`) | **Pages** | **Option A** |
+| `*.workers.dev` | **Workers** | **Option B** |
+
+Both run the same code from `src/`. Pick one; don't create both.
+
+### 0. Put the code in GitHub (both options)
 
 ```bash
 git init
@@ -27,56 +34,62 @@ git remote add origin https://github.com/<you>/<repo>.git
 git push -u origin main
 ```
 
-`wrangler.toml` must be at the **root** of the repository (it already is).
+`package.json` and `wrangler.toml` must be at the **root** of the repository (they already are). Do not commit `dist/` or `node_modules/` (`.gitignore` covers both).
 
-### 2. Connect the repository to Cloudflare
+### Option A: Cloudflare Pages (`*.pages.dev`)
 
-1. Cloudflare dashboard → **Workers & Pages**.
-2. **Create application** → **Get started** next to **Import a repository**.
-3. Under **Git account**, choose GitHub. The first time, authorise the Cloudflare GitHub app and give it access to this repository.
-4. Select the repository from the list.
-5. Configure the project:
-   - **Project name: `rss-proxy`**. This **must equal `name` in `wrangler.toml`**, otherwise the build fails. (If you want another name, change both.)
-   - **Production branch:** `main`
-   - **Build command:** leave empty (there is nothing to compile)
-   - **Deploy command:** `npx wrangler deploy` (the default)
-   - **Root directory / path:** `/`
-6. Click **Save and Deploy**.
+Pages only serves static files **unless it finds a `_worker.js` in the build output directory**. This repo generates that file with `npm run build` (it bundles `src/` into `dist/_worker.js`). If the build command and output directory are not set, Pages has nothing to serve and every URL returns **404**.
 
-Cloudflare installs `wrangler` from `package.json`, runs the deploy command, and publishes the Worker. You'll get a preview URL like `https://rss-proxy.<your-subdomain>.workers.dev`.
+In the dashboard: **Workers & Pages → your project (`rssfeedproxy`) → Settings → Build → Build configuration → Edit**, and set exactly:
 
-### 3. Test it
+| Setting | Value |
+|---|---|
+| Framework preset | `None` |
+| Build command | `npm run build` |
+| Build output directory | `dist` |
+| Root directory | *(leave empty / `/`)* |
+| Production branch | `main` |
+
+Save, then **Deployments → (latest) → Retry deployment**, or just push any new commit. Cloudflare runs `npm install`, then the build command, then publishes `dist/`.
+
+Test:
 
 ```bash
-curl -i "https://rss-proxy.<your-subdomain>.workers.dev/p=https://example.com/feed.xml"
+curl -i "https://rssfeedproxy.pages.dev/p=https://github.com/cloudflare/workers-sdk/releases.atom"
 ```
 
-You should see `200`, `Content-Type: application/rss+xml`, and the headers `X-Feed-Removed` / `X-Feed-Repaired`.
+Expect `200`, `Content-Type: application/atom+xml`, and `X-Feed-Removed` / `X-Feed-Repaired` headers. `https://rssfeedproxy.pages.dev/` on its own returns a short usage message (`400`), which proves the Worker is running.
 
-### 4. Use your own domain (e.g. `rssproxy.dev`)
+Custom domain: project → **Custom domains → Set up a custom domain**.
 
-The domain must be on Cloudflare (its DNS managed by Cloudflare). Either:
+### Option B: Cloudflare Workers (`*.workers.dev`)
 
-- **Dashboard:** open the Worker → **Settings** → **Domains & Routes** → **Add** → **Custom domain** → `rssproxy.dev`; or
-- **In git:** uncomment the `routes` line in `wrangler.toml`, commit and push. (Doing it this way keeps the domain config in your repo.)
+1. Dashboard → **Workers & Pages → Create application → Import a repository** (the **Workers** flow, not Pages) and select the repo.
+2. **Project name must be `rss-proxy`**, identical to `name` in `wrangler.toml`, or the build fails.
+3. Build command: *(empty)*. Deploy command: `npx wrangler deploy`. Root directory: `/`.
+4. **Save and Deploy**. Custom domain: Worker → **Settings → Domains & Routes → Add → Custom domain**, or uncomment `routes` in `wrangler.toml`.
 
-### 5. Updating
+Test: `curl -i "https://rss-proxy.<your-subdomain>.workers.dev/p=https://github.com/cloudflare/workers-sdk/releases.atom"`
 
-Commit and push to `main`. Cloudflare builds and deploys automatically; build logs are under the Worker's **Deployments** / **Builds** tab. Pushes to other branches create preview builds (if enabled in **Settings → Builds**).
+### Updating
+
+Commit and push to `main`; Cloudflare rebuilds and deploys. Build logs are under **Deployments**.
 
 ### Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
-| Build fails mentioning the Worker name | Dashboard project name ≠ `name` in `wrangler.toml`. Make them identical. |
-| Build fails: nothing to build / no config | `wrangler.toml` is not at the repo root, or the repo is empty. Push the files, then push another commit. |
+| Every URL returns **404** on `*.pages.dev` | Pages found no `_worker.js`. Set **Build command** `npm run build` and **Output directory** `dist`, then redeploy (Option A). |
+| Build log: `npm: not found` / `esbuild: not found` | `package.json` isn't at the repo root, or wasn't pushed. |
+| Build log complains about `wrangler.toml` on Pages | That file is only for Option B. Send me the exact message; renaming it to `wrangler.workers.toml` is the fallback. |
+| Workers build fails mentioning the name | Project name ≠ `name` in `wrangler.toml` (Option B). |
 | `400 Usage: /p=...` | URL must look like `/p=https://…` |
 | `403 That host is not allowed` | Private/loopback hosts are blocked on purpose. |
 | `422 … not an RSS or Atom feed` | The upstream returned HTML or other non-feed content. |
 | `502 Upstream returned HTTP 403/…` | The feed's server is blocking the request (some sites block cloud IPs or unknown clients). |
-| Edge caching not happening | The Cache API only works on a custom domain, not `*.workers.dev`. |
+| Edge caching not happening | The Cache API only works on a custom domain, not `*.pages.dev` / `*.workers.dev`. |
 
-Cloudflare's own docs for this flow: <https://developers.cloudflare.com/workers/ci-cd/builds/>. Dashboard labels move around occasionally; the steps above follow those docs.
+Docs: Pages advanced mode <https://developers.cloudflare.com/pages/functions/advanced-mode/> · Workers Builds <https://developers.cloudflare.com/workers/ci-cd/builds/>. Dashboard labels move around occasionally.
 
 ---
 
@@ -104,7 +117,7 @@ Warnings (not fixable, left as is): 2
 
 In production, the same details are logged as JSON (Workers → **Observability** / Logs), one line per feed that needed changes.
 
-Other commands: `npm run dev` (local Worker), `npm test` (Node 20+).
+Other commands: `npm run build` (create `dist/_worker.js`), `npm run dev` (local Worker), `npm test` (Node 20+).
 
 ---
 
@@ -143,7 +156,8 @@ Elements from other namespaces (`content:encoded`, `dc:creator`, `media:content`
 ## Layout
 
 ```
-wrangler.toml        Worker config (name must match the Cloudflare project)
+wrangler.toml        Worker config (Option B only; name must match the Cloudflare project)
+dist/_worker.js      generated by `npm run build` (Option A / Pages); not committed
 src/index.js         routing, safe upstream fetch, response
 src/encoding.js      charset detection
 src/xml.js           forgiving parser + strict serializer
